@@ -27,13 +27,25 @@ def save_seen_patches(seen_list):
 def fetch_html_with_browser(page, url):
     print(f"Cargando en navegador: {url}...")
     response = page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_selector("tr", timeout=30000)
     status = response.status if response else None
-    html = page.content()
-    if status == 403 or "Just a moment..." in html:
-        raise RuntimeError(f"Bloqueado por Cloudflare (HTTP {status}) en {url}")
-    return html
 
+    # Espera breve para dar margen a redirecciones o retos de Cloudflare
+    page.wait_for_timeout(4000)
+    html = page.content()
+
+    if status == 403 or "Just a moment..." in html or "Enable JavaScript and cookies to continue" in html:
+        page.screenshot(path="cloudflare_block.png")
+        raise RuntimeError(f"Bloqueado por Cloudflare (HTTP {status}) en {url}. Captura guardada en cloudflare_block.png")
+
+    try:
+        page.wait_for_selector("tr", state="attached", timeout=30000)
+    except Exception:
+        page.screenshot(path="timeout_debug.png")
+        with open("timeout_debug.html", "w", encoding="utf-8") as f:
+            f.write(html)
+        raise
+
+    return page.content()
 
 def get_official_patches(page):
     html = fetch_html_with_browser(page, PATCHNOTES_URL)
