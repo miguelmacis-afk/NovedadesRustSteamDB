@@ -7,9 +7,9 @@ import time
 import logging
 import requests
 
-STEAM_NEWS_URL = "[https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/](https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/)"
-STEAM_CLAN_IMAGE_CDN = "[https://clan.fastly.steamstatic.com/images](https://clan.fastly.steamstatic.com/images)"
-GOOGLE_TRANSLATE_URL = "[https://translate.googleapis.com/translate_a/single](https://translate.googleapis.com/translate_a/single)"
+STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
+STEAM_CLAN_IMAGE_CDN = "https://clan.fastly.steamstatic.com/images"
+GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 APP_ID = 252490
 SEEN_FILE = "seen_patches.json"
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
@@ -18,17 +18,14 @@ IMG_TOKEN_PREFIX = "STEAMIMGTOKEN"
 IMG_TOKEN_SUFFIX = "ENDTOKEN"
 IMG_TOKEN_REGEX = re.compile(r"STEAMIMGTOKEN(\d+)ENDTOKEN")
 
-# Marcadores internos protegidos
+# Marcadores internos protegidos para no ser alterados por la traducción
 B_OPEN, B_CLOSE = "BOPENMARK", "BCLOSEMARK"
 I_OPEN, I_CLOSE = "IOPENMARK", "ICLOSEMARK"
 L_OPEN, L_CLOSE = "LOPENMARK", "LCLOSEMARK"
 H_OPEN, H_CLOSE = "HOPENMARK", "HCLOSEMARK"
 
 ANSI_RESET = "\u001b[0m"
-ANSI_BOLD_COLOR = "\u001b[1;33m"    # Amarillo brillante
-ANSI_ITALIC_COLOR = "\u001b[3;36m"  # Cursiva cian
-ANSI_LIST_COLOR = "\u001b[0;32m"    # Verde para listas
-ANSI_HEAD_COLOR = "\u001b[1;35m"    # Magenta brillante
+ANSI_LIST_COLOR = "\u001b[0;32m"    # Verde para listas en bloque ANSI
 
 
 def setup_logger():
@@ -65,6 +62,13 @@ def clean_request_url(raw_url):
     if md_match:
         u = md_match.group(1)
     return u.strip("<>\"' ")
+
+
+def strip_list_tags(text):
+    """Elimina cualquier etiqueta [lista], [/lista], [list], [/list] en cualquier formato."""
+    if not text:
+        return ""
+    return re.sub(r"\[\s*/?\s*(?:lista\vert{}list)\b[^\]]*\]", "", text, flags=re.IGNORECASE)
 
 
 def load_seen_ids():
@@ -114,7 +118,7 @@ def normalize_image_url(raw_url):
     )
     u = re.sub(
         r"\{STEAM_CLAN_SHARED\}",
-        f"[https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/](https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/){APP_ID}",
+        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{APP_ID}",
         u,
         flags=re.IGNORECASE,
     )
@@ -127,7 +131,7 @@ def normalize_image_url(raw_url):
     elif not u.lower().startswith(("http://", "https://")):
         u = u.lstrip("/")
         if u.lower().startswith("images/"):
-            u = f"[https://clan.fastly.steamstatic.com/](https://clan.fastly.steamstatic.com/){u}"
+            u = f"https://clan.fastly.steamstatic.com/{u}"
         elif "/" in u:
             u = f"{STEAM_CLAN_IMAGE_CDN}/{u}"
         else:
@@ -144,6 +148,10 @@ def compact_bullet_lines(text):
 
 
 def extract_and_clean_steam_content(raw_text):
+    """
+    Limpia BBCode/HTML de Steam e inserta marcadores posicionales para cada imagen
+    y marcadores de estilo para [b], [i], [lista]/[list] y encabezados.
+    """
     if not raw_text:
         return "Sin contenido disponible.", []
 
@@ -240,12 +248,11 @@ def extract_and_clean_steam_content(raw_text):
 
     # 4. Listas [lista]...[/lista] y [list]...[/list]
     def replace_list_block(match):
-        inner = match.group(1)
+        inner = strip_list_tags(match.group(1))
         inner = re.sub(r"\[\s*\*\s*\]", "\n- ", inner, flags=re.IGNORECASE)
         inner = re.sub(r"\[\s*/\s*\*\s*\]", "\n", inner, flags=re.IGNORECASE)
         inner = re.sub(r"</?li[^>]*>", "\n- ", inner, flags=re.IGNORECASE)
         inner = re.sub(r"</?(?:ul|ol)[^>]*>", "\n", inner, flags=re.IGNORECASE)
-        inner = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "", inner, flags=re.IGNORECASE)
         inner = re.sub(r"\[/?[^\]]+\]", "", inner)
         inner = compact_bullet_lines(inner)
         lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in inner.splitlines()]
@@ -261,7 +268,7 @@ def extract_and_clean_steam_content(raw_text):
         text,
         flags=re.DOTALL | re.IGNORECASE,
     )
-    text = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "\n\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)\b[^\]]*\]", "\n\n", text, flags=re.IGNORECASE)
 
     # 5. Encabezados, [b] y [i]
     text = re.sub(
@@ -303,6 +310,7 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n\n", text, flags=re.IGNORECASE)
 
+    text = strip_list_tags(text)
     text = compact_bullet_lines(text)
 
     # 8. Limpiar líneas conservando tokens de imagen y marcadores
@@ -315,7 +323,7 @@ def extract_and_clean_steam_content(raw_text):
 
         lines = []
         for raw_line in raw_block.splitlines():
-            line = re.sub(r"[ \t]+", " ", raw_line).strip()
+            line = strip_list_tags(re.sub(r"[ \t]+", " ", raw_line)).strip()
             if not line or line in ("•", "-"):
                 continue
             if (
@@ -335,6 +343,7 @@ def extract_and_clean_steam_content(raw_text):
             cleaned_blocks.append("\n".join(lines))
 
     final_text = "\n\n".join(cleaned_blocks)
+    final_text = strip_list_tags(final_text)
     final_text = re.sub(r"\n{3,}", "\n\n", final_text).strip()
 
     log.info(f"Total de imágenes extraídas del contenido: {len(image_urls)}")
@@ -403,7 +412,7 @@ def translate_piece_to_es(text):
 
 
 def normalize_markers(text):
-    out = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "", text, flags=re.IGNORECASE)
+    out = strip_list_tags(text)
     out = compact_bullet_lines(out)
 
     replacements = [
@@ -422,12 +431,11 @@ def normalize_markers(text):
     for pattern, repl in replacements:
         out = re.sub(pattern, repl, out)
 
-    # Eliminar marcadores vacíos
     out = re.sub(rf"{B_OPEN}\s*{B_CLOSE}", "", out)
     out = re.sub(rf"{I_OPEN}\s*{I_CLOSE}", "", out)
     out = re.sub(rf"{L_OPEN}\s*{L_CLOSE}", "", out)
     out = re.sub(rf"{H_OPEN}\s*{H_CLOSE}", "", out)
-    return out
+    return strip_list_tags(out)
 
 
 def translate_text_to_es(full_text):
@@ -465,7 +473,7 @@ def apply_formatting_and_colors(text):
     out = normalize_markers(text)
 
     def _replace_list(match):
-        body = match.group(1).strip()
+        body = strip_list_tags(match.group(1)).strip()
         if not body:
             return ""
         body = body.replace(B_OPEN, "").replace(B_CLOSE, "").replace(I_OPEN, "").replace(I_CLOSE, "")
@@ -482,8 +490,8 @@ def apply_formatting_and_colors(text):
     out = out.replace(I_OPEN, "*").replace(I_CLOSE, "*")
     out = out.replace(H_OPEN, "**").replace(H_CLOSE, "**")
     out = out.replace(L_OPEN, "").replace(L_CLOSE, "")
+    out = strip_list_tags(out)
 
-    # Limpiar posibles negritas/cursivas vacías o rotas
     out = re.sub(r"\*\*\s*\*\*", "", out)
     out = re.sub(r"\*\s*\*", "", out)
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
@@ -618,7 +626,7 @@ def post_discord_payload(payload, allow_image_fallback=False):
         if "title" in emb and emb["title"]:
             emb["title"] = clean_title(emb["title"])
         if "description" in emb:
-            desc = (emb["description"] or "").strip()
+            desc = strip_list_tags((emb["description"] or "").strip())
             if not desc:
                 desc = "Sin contenido."
             if len(desc) > 3950:
@@ -724,7 +732,7 @@ def main():
 
             if gid not in seen_ids:
                 raw_title = item.get("title") or "Anuncio oficial de Rust"
-                url = item.get("url") or f"https://store.steampowered.com/news/app/{APP_ID}"
+                url = item.get("url") or f"[https://store.steampowered.com/news/app/](https://store.steampowered.com/news/app/){APP_ID}"
                 raw_contents = item.get("contents", "")
 
                 cleaned_body, image_urls = extract_and_clean_steam_content(raw_contents)
