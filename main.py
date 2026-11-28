@@ -58,9 +58,18 @@ def save_seen_ids(seen_list):
 
 
 def sanitize_url(url):
-    if isinstance(url, str) and url.strip().startswith(("http://", "https://")):
-        return url.strip()
+    if isinstance(url, str):
+        u = url.strip()
+        if u.startswith(("http://", "https://")) and " " not in u:
+            return u
     return None
+
+
+def clean_title(title):
+    if not title:
+        return "Anuncio oficial de Rust"
+    cleaned = re.sub(r"\s+", " ", str(title)).strip()
+    return (cleaned[:256] or "Anuncio oficial de Rust")
 
 
 def normalize_image_url(raw_url):
@@ -121,7 +130,6 @@ def extract_and_clean_steam_content(raw_text):
             image_urls.append(norm)
             log.info(f"Imagen detectada: {norm}")
 
-    # 1. Extraer URL desde atributo src="..." o src='...' dentro de [img ...] o <img ...>
     for m in re.finditer(
         r"\[?img\b[^\]]*\bsrc\s*=\s*[\"']([^\"']+)[\"'][^\]]*\]?",
         text,
@@ -129,7 +137,6 @@ def extract_and_clean_steam_content(raw_text):
     ):
         add_image(m.group(1))
 
-    # 2. Extraer URL contenida dentro de [img]...[/img] cuando no viene en atributo src
     def replace_img_block(match):
         open_tag = match.group(1)
         inner = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -148,17 +155,14 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.DOTALL | re.IGNORECASE,
     )
 
-    # 3. Etiquetas HTML <img ... src="...">
     for m in re.finditer(r"<img\b[^>]*\bsrc=[\"']?([^\"'\s>]+)[\"']?[^>]*>", text, flags=re.IGNORECASE):
         add_image(m.group(1))
     text = re.sub(r"<img\b[^>]*>", "\n", text, flags=re.IGNORECASE)
 
-    # 4. Tokens {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
     for m in re.finditer(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", text, flags=re.IGNORECASE):
         add_image(m.group(0))
     text = re.sub(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", "\n", text, flags=re.IGNORECASE)
 
-    # 5. URLs directas de imagen
     for m in re.finditer(
         r"(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)",
         text,
@@ -166,13 +170,9 @@ def extract_and_clean_steam_content(raw_text):
     ):
         add_image(m.group(1))
 
-    # 6. Limpiar cualquier etiqueta [img ...] suelta
     text = re.sub(r"\[/?img\b[^\]]*\]", "\n", text, flags=re.IGNORECASE)
-
-    # 7. Limpiar otras variables internas de Steam si quedaran
     text = re.sub(r"\{STEAM_CLAN_[A-Z0-9_]+\}/[^\s\n]+", "", text)
 
-    # 8. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
     def replace_url_tag(match):
         url = match.group(1).strip().strip('"').strip("'")
         label = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -181,21 +181,16 @@ def extract_and_clean_steam_content(raw_text):
         return f"[{label}]({url})"
 
     text = re.sub(r"\[url=([^\]]+)\](.*?)\[/url\]", replace_url_tag, text, flags=re.DOTALL | re.IGNORECASE)
-
-    # Limpiar paréntesis con comillas alrededor de URLs como ("https://...")
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    # 9. Encabezados, negritas y cursivas
     text = re.sub(r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]", r"\n**\1**\n", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[b\](.*?)\[/b\]", r"**\1**", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[i\](.*?)\[/i\]", r"*\1*", text, flags=re.DOTALL | re.IGNORECASE)
 
-    # 10. Párrafos [p] y viñetas de lista [*] / [/*]
     text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"\[\*\]", "\n• ", text, flags=re.IGNORECASE)
     text = re.sub(r"\[/\*\]", "\n", text, flags=re.IGNORECASE)
 
-    # 11. Eliminar otras etiquetas BBCode y HTML residual
     text = re.sub(
         r"\[/?(?:u|s|code|quote|list|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
         "\n",
@@ -205,7 +200,6 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n", text, flags=re.IGNORECASE)
 
-    # 12. Limpiar líneas y resaltar títulos en MAYÚSCULAS
     cleaned_lines = []
     for raw_line in text.splitlines():
         line = re.sub(r"[ \t]+", " ", raw_line).strip()
@@ -229,10 +223,6 @@ def extract_and_clean_steam_content(raw_text):
 
 
 def split_text_at_sentence(text, max_length=1500):
-    """
-    Divide el texto en bloques sin superar max_length, cortando siempre
-    después de un punto ('.') o salto de línea para mantener frases completas.
-    """
     if len(text) <= max_length:
         return [text]
 
@@ -268,10 +258,6 @@ def split_text_at_sentence(text, max_length=1500):
 
 
 def translate_chunk_en_to_es(text):
-    """
-    Traduce un bloque de texto de inglés a español usando Google Translate.
-    Si falla, devuelve el texto original para no perder el contenido.
-    """
     if not text or not text.strip():
         return text
 
@@ -297,9 +283,6 @@ def translate_chunk_en_to_es(text):
 
 
 def translate_text_en_to_es(full_text):
-    """
-    Traduce el texto completo de inglés a español por fragmentos cortados en puntos.
-    """
     pieces = split_text_at_sentence(full_text, max_length=1400)
     translated_pieces = []
     for idx, piece in enumerate(pieces, start=1):
@@ -333,26 +316,41 @@ def fetch_official_rust_news(count=10):
     return items
 
 
-def post_discord_payload(payload, allow_image_fallback=False):
-    for emb in payload.get("embeds", []):
-        if "description" in emb:
-            desc = emb["description"] or ""
-            if len(desc) > 4000:
-                emb["description"] = desc[:3997] + "..."
-        if "title" in emb and emb["title"]:
-            emb["title"] = str(emb["title"])[:256]
-
+def _send_raw_discord(payload):
     res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
     if res.status_code == 429:
         retry_after = float(res.json().get("retry_after", 2.0))
         log.warning(f"Rate limit de Discord; esperando {retry_after}s...")
         time.sleep(retry_after + 0.5)
         res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
+    return res
 
-    if res.status_code >= 400 and allow_image_fallback:
-        log.warning(
-            f"Discord rechazó el payload con imagen (HTTP {res.status_code}): {res.text[:300]}"
-        )
+
+def post_discord_payload(payload, allow_image_fallback=False):
+    for emb in payload.get("embeds", []):
+        if "title" in emb and emb["title"]:
+            emb["title"] = clean_title(emb["title"])
+        if "description" in emb:
+            desc = (emb["description"] or "").strip()
+            if not desc:
+                desc = "Sin contenido."
+            if len(desc) > 3900:
+                desc = desc[:3897] + "..."
+            emb["description"] = desc
+        if "url" in emb and not sanitize_url(emb["url"]):
+            emb.pop("url", None)
+
+    res = _send_raw_discord(payload)
+    if res.status_code < 400:
+        time.sleep(1.5)
+        return
+
+    log.warning(
+        f"Discord rechazó el payload (HTTP {res.status_code}): {res.text[:300]}"
+    )
+    log.debug(f"Payload rechazado: {json.dumps(payload, ensure_ascii=False)[:1000]}")
+
+    if allow_image_fallback:
         fallback_payload = json.loads(json.dumps(payload))
         for emb in fallback_payload.get("embeds", []):
             img_info = emb.pop("image", None)
@@ -360,14 +358,28 @@ def post_discord_payload(payload, allow_image_fallback=False):
             if img_info and img_info.get("url"):
                 img_url = img_info["url"]
                 extra_link = f"\n[Ver imagen]({img_url})"
-                max_desc = 4000 - len(extra_link)
+                max_desc = 3900 - len(extra_link)
                 emb["description"] = f"{desc[:max_desc]}{extra_link}".strip()
-            else:
-                emb["description"] = desc[:4000]
-        res = requests.post(DISCORD_WEBHOOK_URL, json=fallback_payload, timeout=20)
+
+        res2 = _send_raw_discord(fallback_payload)
+        if res2.status_code < 400:
+            time.sleep(1.5)
+            return
+
+        log.warning(
+            f"Fallback con enlace también devolvió HTTP {res2.status_code}: {res2.text[:300]}; reintentando sin 'url' en embed"
+        )
+        minimal_payload = json.loads(json.dumps(fallback_payload))
+        for emb in minimal_payload.get("embeds", []):
+            emb.pop("url", None)
+            emb["description"] = (emb.get("description") or "Sin contenido.")[:3900]
+
+        res3 = _send_raw_discord(minimal_payload)
+        res3.raise_for_status()
+        time.sleep(1.5)
+        return
 
     res.raise_for_status()
-    time.sleep(1.5)
 
 
 def send_to_discord(title, url, content, image_urls):
@@ -375,16 +387,18 @@ def send_to_discord(title, url, content, image_urls):
         raise ValueError("La variable de entorno DISCORD_WEBHOOK_URL no está configurada.")
 
     safe_url = sanitize_url(url)
+    safe_title = clean_title(title)
     chunks = split_text_at_sentence(content, max_length=3500)
     log.info(
-        f"Enviando '{title}' a Discord: {len(chunks)} bloque(s) de texto y {len(image_urls)} imagen(es)"
+        f"Enviando '{safe_title}' a Discord: {len(chunks)} bloque(s) de texto y {len(image_urls)} imagen(es)"
     )
 
     for index, chunk in enumerate(chunks):
-        embed_title = title if index == 0 else f"{title} (Parte {index + 1}/{len(chunks)})"
+        part_suffix = "" if len(chunks) == 1 else f" (Parte {index + 1}/{len(chunks)})"
+        embed_title = clean_title(f"{safe_title[:256 - len(part_suffix)]}{part_suffix}")
         embed = {
-            "title": embed_title[:256],
-            "description": (chunk or "Sin contenido")[:4000],
+            "title": embed_title,
+            "description": (chunk or "Sin contenido.")[:3900],
             "color": 13451560,
             "footer": {"text": "Fuente: Steam News (App 252490) • Traducido al ES"},
         }
@@ -404,7 +418,7 @@ def send_to_discord(title, url, content, image_urls):
     extra_images = image_urls[1:] if len(image_urls) > 1 else []
     for offset, img_url in enumerate(extra_images, start=2):
         img_embed = {
-            "title": f"{title} — Imagen {offset}/{len(image_urls)}"[:256],
+            "title": clean_title(f"{safe_title[:230]} — Imagen {offset}/{len(image_urls)}"),
             "description": f"[Ver imagen original]({img_url})",
             "color": 13451560,
             "image": {"url": img_url},
@@ -449,7 +463,11 @@ def main():
                 translated_body = translate_text_en_to_es(cleaned_body)
 
                 log.info(f"Nuevo anuncio detectado (gid={gid}): {translated_title}")
-                send_to_discord(translated_title, url, translated_body, image_urls)
+                try:
+                    send_to_discord(translated_title, url, translated_body, image_urls)
+                except Exception as send_exc:
+                    log.error(f"Error enviando anuncio gid={gid} a Discord: {send_exc}")
+                    continue
 
                 seen_ids.append(gid)
                 save_seen_ids(seen_ids)
