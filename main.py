@@ -26,9 +26,8 @@ def save_seen_patches(seen_list):
 
 def fetch_html_with_browser(page, url):
     print(f"Cargando en navegador: {url}...")
-    response = page.goto(url, wait_until="domcontentloaded", timeout=45000)
-    # Espera breve para que Cloudflare / JS complete la carga
-    page.wait_for_timeout(5000)
+    response = page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_selector("tr", timeout=30000)
     status = response.status if response else None
     html = page.content()
     if status == 403 or "Just a moment..." in html:
@@ -106,8 +105,12 @@ def main():
     try:
         with Stealth().use_sync(sync_playwright()) as p:
             browser = p.chromium.launch(
-                headless=True,
+                headless=False,
                 args=["--disable-blink-features=AutomationControlled"]
+            )
+            context = browser.new_context(
+                viewport={"width": 1366, "height": 768},
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             )
             context = browser.new_context(viewport={"width": 1366, "height": 768})
             page = context.new_page()
