@@ -57,6 +57,12 @@ def save_seen_ids(seen_list):
     log.debug(f"Guardados {len(seen_list)} identificadores en {SEEN_FILE}")
 
 
+def sanitize_url(url):
+    if isinstance(url, str) and url.strip().startswith(("http://", "https://")):
+        return url.strip()
+    return None
+
+
 def normalize_image_url(raw_url):
     if not raw_url:
         return None
@@ -152,7 +158,7 @@ def extract_and_clean_steam_content(raw_text):
         add_image(m.group(0))
     text = re.sub(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", "\n", text, flags=re.IGNORECASE)
 
-    # 5. URLs directas de imagen (incluyendo files.facepunch.com, steamstatic.com, etc.)
+    # 5. URLs directas de imagen
     for m in re.finditer(
         r"(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)",
         text,
@@ -160,7 +166,7 @@ def extract_and_clean_steam_content(raw_text):
     ):
         add_image(m.group(1))
 
-    # 6. Limpiar cualquier etiqueta [img ...] suelta que haya quedado tras extraer su src
+    # 6. Limpiar cualquier etiqueta [img ...] suelta
     text = re.sub(r"\[/?img\b[^\]]*\]", "\n", text, flags=re.IGNORECASE)
 
     # 7. Limpiar otras variables internas de Steam si quedaran
@@ -328,6 +334,14 @@ def fetch_official_rust_news(count=10):
 
 
 def post_discord_payload(payload, allow_image_fallback=False):
+    for emb in payload.get("embeds", []):
+        if "description" in emb:
+            desc = emb["description"] or ""
+            if len(desc) > 4000:
+                emb["description"] = desc[:3997] + "..."
+        if "title" in emb and emb["title"]:
+            emb["title"] = str(emb["title"])[:256]
+
     res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
     if res.status_code == 429:
         retry_after = float(res.json().get("retry_after", 2.0))
@@ -342,10 +356,14 @@ def post_discord_payload(payload, allow_image_fallback=False):
         fallback_payload = json.loads(json.dumps(payload))
         for emb in fallback_payload.get("embeds", []):
             img_info = emb.pop("image", None)
+            desc = emb.get("description") or ""
             if img_info and img_info.get("url"):
                 img_url = img_info["url"]
-                desc = emb.get("description", "")
-                emb["description"] = f"{desc}\n[Ver imagen]({img_url})".strip()
+                extra_link = f"\n[Ver imagen]({img_url})"
+                max_desc = 4000 - len(extra_link)
+                emb["description"] = f"{desc[:max_desc]}{extra_link}".strip()
+            else:
+                emb["description"] = desc[:4000]
         res = requests.post(DISCORD_WEBHOOK_URL, json=fallback_payload, timeout=20)
 
     res.raise_for_status()
@@ -356,7 +374,8 @@ def send_to_discord(title, url, content, image_urls):
     if not DISCORD_WEBHOOK_URL:
         raise ValueError("La variable de entorno DISCORD_WEBHOOK_URL no está configurada.")
 
-    chunks = split_text_at_sentence(content, max_length=3800)
+    safe_url = sanitize_url(url)
+    chunks = split_text_at_sentence(content, max_length=3500)
     log.info(
         f"Enviando '{title}' a Discord: {len(chunks)} bloque(s) de texto y {len(image_urls)} imagen(es)"
     )
@@ -365,11 +384,13 @@ def send_to_discord(title, url, content, image_urls):
         embed_title = title if index == 0 else f"{title} (Parte {index + 1}/{len(chunks)})"
         embed = {
             "title": embed_title[:256],
-            "url": url,
-            "description": chunk,
+            "description": (chunk or "Sin contenido")[:4000],
             "color": 13451560,
             "footer": {"text": "Fuente: Steam News (App 252490) • Traducido al ES"},
         }
+        if safe_url:
+            embed["url"] = safe_url
+
         has_img = index == 0 and bool(image_urls)
         if has_img:
             embed["image"] = {"url": image_urls[0]}
@@ -384,16 +405,22 @@ def send_to_discord(title, url, content, image_urls):
     for offset, img_url in enumerate(extra_images, start=2):
         img_embed = {
             "title": f"{title} — Imagen {offset}/{len(image_urls)}"[:256],
-            "url": url,
+            "description": f"[Ver imagen original]({img_url})",
             "color": 13451560,
             "image": {"url": img_url},
         }
+        if safe_url:
+            img_embed["url"] = safe_url
+
         img_payload = {
             "username": "Rust Patch Tracker",
             "embeds": [img_embed],
         }
         log.debug(f"Enviando imagen {offset}/{len(image_urls)}: {img_url}")
-        post_discord_payload(img_payload, allow_image_fallback=True)
+        try:
+            post_discord_payload(img_payload, allow_image_fallback=False)
+        except Exception as exc:
+            log.warning(f"No se pudo enviar la imagen adicional {img_url}: {exc}")
 
 
 def main():
