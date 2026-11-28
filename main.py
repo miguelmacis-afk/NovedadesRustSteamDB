@@ -628,7 +628,7 @@ def post_discord_payload(payload, allow_image_fallback=False):
         if "description" in emb:
             desc = strip_list_tags((emb["description"] or "").strip())
             if not desc:
-                desc = "Sin contenido."
+                desc = ""
             if len(desc) > 3950:
                 desc = desc[:3947] + "..."
             emb["description"] = desc
@@ -667,7 +667,7 @@ def post_discord_payload(payload, allow_image_fallback=False):
         minimal_payload = json.loads(json.dumps(fallback_payload))
         for emb in minimal_payload.get("embeds", []):
             emb.pop("url", None)
-            emb["description"] = (emb.get("description") or "Sin contenido.")[:3900]
+            emb["description"] = (emb.get("description") or "")[:3900]
 
         res3 = _send_raw_discord(minimal_payload)
         res3.raise_for_status()
@@ -694,7 +694,7 @@ def send_to_discord(title, url, translated_content, image_urls):
         part_suffix = "" if total == 1 else f" (Parte {index + 1}/{total})"
         embed_title = clean_title(f"{safe_title[:256 - len(part_suffix)]}{part_suffix}")
 
-        formatted_desc = apply_formatting_and_colors(blk["text"] or "Sin contenido.")
+        formatted_desc = apply_formatting_and_colors(blk["text"] or "")
 
         embed = {
             "title": embed_title,
