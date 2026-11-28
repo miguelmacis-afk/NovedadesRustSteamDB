@@ -5,7 +5,6 @@ import html
 import json
 import time
 import logging
-from urllib.parse import quote
 import requests
 
 STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
@@ -66,7 +65,6 @@ def normalize_image_url(raw_url):
     if not u:
         return None
 
-    # Reemplazar variables de Steam
     u = re.sub(
         r"\{STEAM_CLAN_IMAGE\}",
         STEAM_CLAN_IMAGE_CDN,
@@ -80,7 +78,6 @@ def normalize_image_url(raw_url):
         flags=re.IGNORECASE,
     )
 
-    # Ignorar emojis o iconos pequeños de Steam si no son imágenes de contenido
     if "emote" in u.lower() or "emoticon" in u.lower():
         return None
 
@@ -101,12 +98,12 @@ def normalize_image_url(raw_url):
 
 def extract_and_clean_steam_content(raw_text):
     """
-    Limpia BBCode/HTML de Steam y extrae todas las URLs de imágenes posibles.
+    Limpia BBCode/HTML de Steam (incluyendo [img src="..."]...[/img])
+    y extrae todas las URLs de imágenes en orden de aparición.
     """
     if not raw_text:
         return "Sin contenido disponible.", []
 
-    # Doble html.unescape por si el JSON trae entidades escapadas (&amp;lt;img...&amp;gt;)
     text = html.unescape(html.unescape(raw_text))
     text = text.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
 
@@ -118,26 +115,44 @@ def extract_and_clean_steam_content(raw_text):
             image_urls.append(norm)
             log.info(f"Imagen detectada: {norm}")
 
-    # 1. Etiquetas BBCode [img]...[/img] (con o sin atributos)
-    def replace_img_tag(match):
-        inner = re.sub(r"\[/?[^\]]+\]", "", match.group(1)).strip()
+    # 1. Extraer URL desde atributo src="..." o src='...' dentro de [img ...] o <img ...>
+    for m in re.finditer(
+        r"\[?img\b[^\]]*\bsrc\s*=\s*[\"']([^\"']+)[\"'][^\]]*\]?",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        add_image(m.group(1))
+
+    # 2. Extraer URL contenida dentro de [img]...[/img] cuando no viene en atributo src
+    def replace_img_block(match):
+        open_tag = match.group(1)
+        inner = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
+
+        src_match = re.search(r"\bsrc\s*=\s*[\"']([^\"']+)[\"']", open_tag, flags=re.IGNORECASE)
+        if src_match:
+            add_image(src_match.group(1))
         if inner:
             add_image(inner)
         return "\n"
 
-    text = re.sub(r"\[img[^\]]*\](.*?)\[/img\]", replace_img_tag, text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(
+        r"(\[img[^\]]*\])(.*?)\[/img\]",
+        replace_img_block,
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
 
-    # 2. Etiquetas HTML <img ... src="...">
+    # 3. Etiquetas HTML <img ... src="...">
     for m in re.finditer(r"<img\b[^>]*\bsrc=[\"']?([^\"'\s>]+)[\"']?[^>]*>", text, flags=re.IGNORECASE):
         add_image(m.group(1))
     text = re.sub(r"<img\b[^>]*>", "\n", text, flags=re.IGNORECASE)
 
-    # 3. Tokens {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
+    # 4. Tokens {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
     for m in re.finditer(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", text, flags=re.IGNORECASE):
         add_image(m.group(0))
     text = re.sub(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", "\n", text, flags=re.IGNORECASE)
 
-    # 4. URLs directas de imagen (con o sin query string)
+    # 5. URLs directas de imagen (incluyendo files.facepunch.com, steamstatic.com, etc.)
     for m in re.finditer(
         r"(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)",
         text,
@@ -145,20 +160,13 @@ def extract_and_clean_steam_content(raw_text):
     ):
         add_image(m.group(1))
 
-    # 5. URLs de CDNs de imágenes de Steam aunque no terminen en extensión visible
-    for m in re.finditer(
-        r"(https?://(?:clan\.(?:fastly|cloudflare|akamai)\.steamstatic\.com|shared\.(?:fastly|cloudflare|akamai)\.steamstatic\.com|cdn\.akamai\.steamstatic\.com|steamcdn-a\.akamaihd\.net)/[^\s\]\"'<>()]+)",
-        text,
-        flags=re.IGNORECASE,
-    ):
-        candidate = m.group(1).rstrip(".,);]")
-        if not candidate.lower().endswith((".mp4", ".webm", ".mp3", ".ogg", ".html", ".php")):
-            add_image(candidate)
+    # 6. Limpiar cualquier etiqueta [img ...] suelta que haya quedado tras extraer su src
+    text = re.sub(r"\[/?img\b[^\]]*\]", "\n", text, flags=re.IGNORECASE)
 
-    # 6. Limpiar otras variables internas de Steam si quedaran
+    # 7. Limpiar otras variables internas de Steam si quedaran
     text = re.sub(r"\{STEAM_CLAN_[A-Z0-9_]+\}/[^\s\n]+", "", text)
 
-    # 7. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
+    # 8. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
     def replace_url_tag(match):
         url = match.group(1).strip().strip('"').strip("'")
         label = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -171,16 +179,17 @@ def extract_and_clean_steam_content(raw_text):
     # Limpiar paréntesis con comillas alrededor de URLs como ("https://...")
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    # 8. Encabezados, negritas y cursivas
+    # 9. Encabezados, negritas y cursivas
     text = re.sub(r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]", r"\n**\1**\n", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[b\](.*?)\[/b\]", r"**\1**", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[i\](.*?)\[/i\]", r"*\1*", text, flags=re.DOTALL | re.IGNORECASE)
 
-    # 9. Párrafos [p] y listas [*]
+    # 10. Párrafos [p] y viñetas de lista [*] / [/*]
     text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"\[\*\]", "• ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\*\]", "\n• ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[/\*\]", "\n", text, flags=re.IGNORECASE)
 
-    # 10. Eliminar otras etiquetas BBCode y HTML residual
+    # 11. Eliminar otras etiquetas BBCode y HTML residual
     text = re.sub(
         r"\[/?(?:u|s|code|quote|list|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
         "\n",
@@ -190,7 +199,7 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n", text, flags=re.IGNORECASE)
 
-    # 11. Limpiar líneas y resaltar títulos en MAYÚSCULAS
+    # 12. Limpiar líneas y resaltar títulos en MAYÚSCULAS
     cleaned_lines = []
     for raw_line in text.splitlines():
         line = re.sub(r"[ \t]+", " ", raw_line).strip()
@@ -290,8 +299,8 @@ def translate_text_en_to_es(full_text):
     for idx, piece in enumerate(pieces, start=1):
         log.debug(f"Traduciendo fragmento {idx}/{len(pieces)} (EN -> ES)...")
         tr = translate_chunk_en_to_es(piece)
-        # Restaurar negritas rotas si Google añadió espacios alrededor de **
         tr = re.sub(r"\*\*\s+(.+?)\s+\*\*", r"**\1**", tr)
+        tr = re.sub(r"•\s+", "• ", tr)
         translated_pieces.append(tr)
         time.sleep(0.35)
 
@@ -303,7 +312,6 @@ def fetch_official_rust_news(count=10):
         "appid": APP_ID,
         "count": count,
         "maxlength": 0,
-        "feeds": "steam_community_announcements",
         "format": "json",
     }
     log.info(f"Consultando Steam News API para appid={APP_ID} (count={count})...")
@@ -313,7 +321,7 @@ def fetch_official_rust_news(count=10):
 
     payload = response.json()
     items = payload.get("appnews", {}).get("newsitems", [])
-    log.info(f"Anuncios oficiales recibidos: {len(items)}")
+    log.info(f"Anuncios recibidos: {len(items)}")
 
     items.sort(key=lambda x: x.get("date", 0))
     return items
@@ -360,7 +368,7 @@ def send_to_discord(title, url, content, image_urls):
             "url": url,
             "description": chunk,
             "color": 13451560,
-            "footer": {"text": "Fuente: Steam Official Announcements (App 252490) • Traducido al ES"},
+            "footer": {"text": "Fuente: Steam News (App 252490) • Traducido al ES"},
         }
         has_img = index == 0 and bool(image_urls)
         if has_img:
