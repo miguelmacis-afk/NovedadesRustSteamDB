@@ -7,9 +7,9 @@ import time
 import logging
 import requests
 
-STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
-STEAM_CLAN_IMAGE_CDN = "https://clan.fastly.steamstatic.com/images"
-GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+STEAM_NEWS_URL = "[https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/](https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/)"
+STEAM_CLAN_IMAGE_CDN = "[https://clan.fastly.steamstatic.com/images](https://clan.fastly.steamstatic.com/images)"
+GOOGLE_TRANSLATE_URL = "[https://translate.googleapis.com/translate_a/single](https://translate.googleapis.com/translate_a/single)"
 APP_ID = 252490
 SEEN_FILE = "seen_patches.json"
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
@@ -18,17 +18,17 @@ IMG_TOKEN_PREFIX = "STEAMIMGTOKEN"
 IMG_TOKEN_SUFFIX = "ENDTOKEN"
 IMG_TOKEN_REGEX = re.compile(r"STEAMIMGTOKEN(\d+)ENDTOKEN")
 
-# Marcadores internos protegidos para no ser alterados por la traducción
+# Marcadores internos protegidos
 B_OPEN, B_CLOSE = "BOPENMARK", "BCLOSEMARK"
 I_OPEN, I_CLOSE = "IOPENMARK", "ICLOSEMARK"
 L_OPEN, L_CLOSE = "LOPENMARK", "LCLOSEMARK"
 H_OPEN, H_CLOSE = "HOPENMARK", "HCLOSEMARK"
 
 ANSI_RESET = "\u001b[0m"
-ANSI_BOLD_COLOR = "\u001b[1;33m"    # Amarillo brillante para [b]
-ANSI_ITALIC_COLOR = "\u001b[3;36m"  # Cursiva cian para [i]
-ANSI_LIST_COLOR = "\u001b[0;32m"    # Verde para [lista]
-ANSI_HEAD_COLOR = "\u001b[1;35m"    # Magenta brillante para encabezados/títulos
+ANSI_BOLD_COLOR = "\u001b[1;33m"    # Amarillo brillante
+ANSI_ITALIC_COLOR = "\u001b[3;36m"  # Cursiva cian
+ANSI_LIST_COLOR = "\u001b[0;32m"    # Verde para listas
+ANSI_HEAD_COLOR = "\u001b[1;35m"    # Magenta brillante
 
 
 def setup_logger():
@@ -114,7 +114,7 @@ def normalize_image_url(raw_url):
     )
     u = re.sub(
         r"\{STEAM_CLAN_SHARED\}",
-        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{APP_ID}",
+        f"[https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/](https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/){APP_ID}",
         u,
         flags=re.IGNORECASE,
     )
@@ -127,7 +127,7 @@ def normalize_image_url(raw_url):
     elif not u.lower().startswith(("http://", "https://")):
         u = u.lstrip("/")
         if u.lower().startswith("images/"):
-            u = f"https://clan.fastly.steamstatic.com/{u}"
+            u = f"[https://clan.fastly.steamstatic.com/](https://clan.fastly.steamstatic.com/){u}"
         elif "/" in u:
             u = f"{STEAM_CLAN_IMAGE_CDN}/{u}"
         else:
@@ -138,17 +138,12 @@ def normalize_image_url(raw_url):
 
 
 def compact_bullet_lines(text):
-    """Une líneas donde la viñeta '•' está sola y el texto va en la siguiente línea."""
-    text = re.sub(r"(?m)^[ \t]*•[ \t]*\n+(?=\S)", "• ", text)
-    text = re.sub(r"(?m)^[ \t]*•[ \t]+", "• ", text)
+    text = re.sub(r"(?m)^[ \t]*(?:•|-)[ \t]*\n+(?=\S)", "- ", text)
+    text = re.sub(r"(?m)^[ \t]*•[ \t]+", "- ", text)
     return text
 
 
 def extract_and_clean_steam_content(raw_text):
-    """
-    Limpia BBCode/HTML de Steam e inserta marcadores posicionales para cada imagen
-    y marcadores de estilo para [b], [i], [lista]/[list] y encabezados.
-    """
     if not raw_text:
         return "Sin contenido disponible.", []
 
@@ -169,7 +164,7 @@ def extract_and_clean_steam_content(raw_text):
             log.info(f"Imagen #{idx + 1} detectada: {norm}")
         return url_to_token[norm]
 
-    # 1. Bloques [img ...]...[/img]
+    # 1. Imágenes [img]...[/img], [img src="..."] y <img ...>
     def replace_img_block(match):
         open_tag = match.group(1)
         inner = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -184,7 +179,6 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.DOTALL | re.IGNORECASE,
     )
 
-    # 2. Etiquetas sueltas [img]
     def replace_open_img(match):
         src_match = re.search(r"\bsrc\s*=\s*[\"']([^\"']+)[\"']", match.group(0), flags=re.IGNORECASE)
         return get_or_create_token(src_match.group(1)) if src_match else "\n\n"
@@ -192,14 +186,12 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"\[img\b[^\]]*\]", replace_open_img, text, flags=re.IGNORECASE)
     text = re.sub(r"\[/img\]", "\n\n", text, flags=re.IGNORECASE)
 
-    # 3. Etiquetas HTML <img ... src="...">
     def replace_html_img(match):
         src_match = re.search(r"\bsrc=[\"']?([^\"'\s>]+)[\"']?", match.group(0), flags=re.IGNORECASE)
         return get_or_create_token(src_match.group(1)) if src_match else "\n\n"
 
     text = re.sub(r"<img\b[^>]*>", replace_html_img, text, flags=re.IGNORECASE)
 
-    # 4. Tokens {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
     text = re.sub(
         r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+",
         lambda m: get_or_create_token(m.group(0)),
@@ -207,7 +199,6 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.IGNORECASE,
     )
 
-    # 5. URLs directas de imagen
     text = re.sub(
         r"(?<!\S)(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)(?!\S)",
         lambda m: get_or_create_token(m.group(1)),
@@ -215,66 +206,96 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.IGNORECASE,
     )
 
-    # 6. Limpiar otras variables internas de Steam
     text = re.sub(r"\{STEAM_CLAN_[A-Z0-9_]+\}/[^\s\n]+", "", text)
 
-    # 7. Enlaces [url=...]texto[/url] -> texto (url) sin comillas triples
+    # 2. Enlaces HTML <a href="...">texto</a> -> [texto](url)
+    def replace_html_a(match):
+        href = clean_request_url(match.group(1))
+        label = re.sub(r"<[^>]+>", "", match.group(2)).strip()
+        if not href:
+            return label
+        if not label or label == href:
+            return href
+        return f"[{label}]({href})"
+
+    text = re.sub(
+        r"<a\b[^>]*\bhref\s*=\s*[\"']?([^\"'\s>]+)[\"']?[^>]*>(.*?)</a>",
+        replace_html_a,
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+
+    # 3. Enlaces BBCode [url=...]texto[/url] -> [texto](url)
     def replace_url_tag(match):
-        url = match.group(1).strip().strip('"').strip("'")
+        url = clean_request_url(match.group(1).strip('"').strip("'"))
         label = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
+        if not url:
+            return label
         if not label or label == url:
             return url
-        return f"{label} ({url})"
+        return f"[{label}]({url})"
 
     text = re.sub(r"\[url=([^\]]+)\](.*?)\[/url\]", replace_url_tag, text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    # 8. Listas [lista]...[/lista] y [list]...[/list] (tolerando espacios y mayúsculas)
+    # 4. Listas [lista]...[/lista] y [list]...[/list]
     def replace_list_block(match):
         inner = match.group(1)
-        inner = re.sub(r"\[\s*\*\s*\]", "\n• ", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"\[\s*\*\s*\]", "\n- ", inner, flags=re.IGNORECASE)
         inner = re.sub(r"\[\s*/\s*\*\s*\]", "\n", inner, flags=re.IGNORECASE)
-        inner = re.sub(r"\[\s*/?\s*(?:lista|list)(?:\s+[^\]]*)?\s*\]", "", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"</?li[^>]*>", "\n- ", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"</?(?:ul|ol)[^>]*>", "\n", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "", inner, flags=re.IGNORECASE)
         inner = re.sub(r"\[/?[^\]]+\]", "", inner)
         inner = compact_bullet_lines(inner)
         lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in inner.splitlines()]
-        lines = [ln for ln in lines if ln and ln != "•"]
+        lines = [ln for ln in lines if ln and ln not in ("•", "-")]
         if not lines:
             return "\n\n"
-        formatted_items = "\n".join(ln if ln.startswith("•") else f"• {ln}" for ln in lines)
+        formatted_items = "\n".join(ln if ln.startswith("- ") else f"- {ln}" for ln in lines)
         return f"\n\n{L_OPEN}\n{formatted_items}\n{L_CLOSE}\n\n"
 
     text = re.sub(
-        r"\[\s*(?:lista|list)(?:\s+[^\]]*)?\s*\](.*?)\[\s*/\s*(?:lista|list)\s*\]",
+        r"\[\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\](.*?)\[\s*/\s*(?:lista\vert{}list)\s*\]",
         replace_list_block,
         text,
         flags=re.DOTALL | re.IGNORECASE,
     )
-    text = re.sub(r"\[\s*/?\s*(?:lista|list)(?:\s+[^\]]*)?\s*\]", "\n\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "\n\n", text, flags=re.IGNORECASE)
 
-    # 9. Encabezados, [b] y [i]
+    # 5. Encabezados, [b] y [i]
     text = re.sub(
         r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]",
-        lambda m: f"\n\n{H_OPEN}{m.group(1).strip()}{H_CLOSE}\n\n",
+        lambda m: f"\n\n**{m.group(1).strip()}**\n\n" if m.group(1).strip() else "\n\n",
         text,
         flags=re.DOTALL | re.IGNORECASE,
     )
-    text = re.sub(r"\[\s*b\s*\](.*?)\[\s*/\s*b\s*\]", lambda m: f"{B_OPEN}{m.group(1).strip()}{B_CLOSE}", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"\[\s*i\s*\](.*?)\[\s*/\s*i\s*\]", lambda m: f"{I_OPEN}{m.group(1).strip()}{I_CLOSE}", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(
+        r"\[\s*b\s*\](.*?)\[\s*/\s*b\s*\]",
+        lambda m: f"{B_OPEN}{m.group(1).strip()}{B_CLOSE}" if m.group(1).strip() else "",
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
+    text = re.sub(
+        r"\[\s*i\s*\](.*?)\[\s*/\s*i\s*\]",
+        lambda m: f"{I_OPEN}{m.group(1).strip()}{I_CLOSE}" if m.group(1).strip() else "",
+        text,
+        flags=re.DOTALL | re.IGNORECASE,
+    )
 
     text = re.sub(r"\[\s*b\b[^\]]*\]", B_OPEN, text, flags=re.IGNORECASE)
     text = re.sub(r"\[\s*/\s*b\s*\]", B_CLOSE, text, flags=re.IGNORECASE)
     text = re.sub(r"\[\s*i\b[^\]]*\]", I_OPEN, text, flags=re.IGNORECASE)
     text = re.sub(r"\[\s*/\s*i\s*\]", I_CLOSE, text, flags=re.IGNORECASE)
 
-    # 10. Párrafos [p] y viñetas [*] / [/*]
+    # 6. Párrafos [p] y viñetas [*] / [/*]
     text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"\[\s*\*\s*\]", "\n• ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*\*\s*\]", "\n- ", text, flags=re.IGNORECASE)
     text = re.sub(r"\[\s*/\s*\*\s*\]", "\n", text, flags=re.IGNORECASE)
 
-    # 11. Eliminar otras etiquetas BBCode y HTML residual
+    # 7. Eliminar otras etiquetas BBCode y HTML residual
     text = re.sub(
-        r"\[/?(?:u|s|code|quote|list|lista|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
+        r"\[/?(?:u\vert{}s\vert{}code\vert{}quote\vert{}list\vert{}lista\vert{}spoiler\vert{}strike\vert{}noparse\vert{}hr\vert{}table\vert{}tr\vert{}td\vert{}th\vert{}previewyoutube)(?:[^\]]*)\]",
         "\n\n",
         text,
         flags=re.IGNORECASE,
@@ -284,7 +305,7 @@ def extract_and_clean_steam_content(raw_text):
 
     text = compact_bullet_lines(text)
 
-    # 12. Limpiar líneas conservando tokens de imagen y marcadores
+    # 8. Limpiar líneas conservando tokens de imagen y marcadores
     cleaned_blocks = []
     for raw_block in re.split(r"\n{2,}", text):
         token_match = re.fullmatch(r"\s*(STEAMIMGTOKEN\d+ENDTOKEN)\s*", raw_block.strip())
@@ -295,20 +316,20 @@ def extract_and_clean_steam_content(raw_text):
         lines = []
         for raw_line in raw_block.splitlines():
             line = re.sub(r"[ \t]+", " ", raw_line).strip()
-            if not line or line == "•":
+            if not line or line in ("•", "-"):
                 continue
             if (
                 len(line) <= 65
                 and line.isupper()
                 and any(c.isalpha() for c in line)
-                and not line.startswith("http")
+                and not line.startswith(("http", "[", "- ", "**"))
                 and not IMG_TOKEN_REGEX.search(line)
                 and B_OPEN not in line
                 and I_OPEN not in line
                 and L_OPEN not in line
                 and H_OPEN not in line
             ):
-                line = f"{H_OPEN}{line}{H_CLOSE}"
+                line = f"**{line}**"
             lines.append(line)
         if lines:
             cleaned_blocks.append("\n".join(lines))
@@ -382,8 +403,7 @@ def translate_piece_to_es(text):
 
 
 def normalize_markers(text):
-    """Elimina etiquetas [lista]/[/lista] residuales y corrige marcadores tras traducir."""
-    out = re.sub(r"\[\s*/?\s*(?:lista|list)(?:\s+[^\]]*)?\s*\]", "", text, flags=re.IGNORECASE)
+    out = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "", text, flags=re.IGNORECASE)
     out = compact_bullet_lines(out)
 
     replacements = [
@@ -395,12 +415,18 @@ def normalize_markers(text):
         (r"\s*" + L_CLOSE + r"\s*", f"\n{L_CLOSE}\n"),
         (r"\s*" + H_OPEN + r"\s*", H_OPEN),
         (r"\s*" + H_CLOSE + r"\s*", H_CLOSE),
-        (r"•\s+", "• "),
+        (r"•\s+", "- "),
         (r"\*\*\*", ""),
         (r"```", ""),
     ]
     for pattern, repl in replacements:
         out = re.sub(pattern, repl, out)
+
+    # Eliminar marcadores vacíos
+    out = re.sub(rf"{B_OPEN}\s*{B_CLOSE}", "", out)
+    out = re.sub(rf"{I_OPEN}\s*{I_CLOSE}", "", out)
+    out = re.sub(rf"{L_OPEN}\s*{L_CLOSE}", "", out)
+    out = re.sub(rf"{H_OPEN}\s*{H_CLOSE}", "", out)
     return out
 
 
@@ -431,25 +457,36 @@ def translate_text_to_es(full_text):
     return "\n\n".join(translated_paragraphs).strip()
 
 
-def apply_ansi_colors(text):
+def apply_formatting_and_colors(text):
     """
-    Convierte los marcadores internos de [b], [i], [lista] y encabezados
-    en secuencias ANSI reales, cerrando siempre con ANSI_RESET.
+    Aplica formato Markdown estándar y convierte los bloques de lista (L_OPEN..L_CLOSE)
+    en bloques ANSI coloreados cerrados siempre con ANSI_RESET.
     """
-    out = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "", text, flags=re.IGNORECASE)
-    out = out.replace("```", "")
-    out = out.replace(B_OPEN, ANSI_BOLD_COLOR).replace(B_CLOSE, ANSI_RESET)
-    out = out.replace(I_OPEN, ANSI_ITALIC_COLOR).replace(I_CLOSE, ANSI_RESET)
-    out = out.replace(L_OPEN, ANSI_LIST_COLOR).replace(L_CLOSE, ANSI_RESET)
-    out = out.replace(H_OPEN, ANSI_HEAD_COLOR).replace(H_CLOSE, ANSI_RESET)
-    out = compact_bullet_lines(out)
+    out = normalize_markers(text)
+
+    def _replace_list(match):
+        body = match.group(1).strip()
+        if not body:
+            return ""
+        body = body.replace(B_OPEN, "").replace(B_CLOSE, "").replace(I_OPEN, "").replace(I_CLOSE, "")
+        return f"\n```ansi\n{ANSI_LIST_COLOR}{body}{ANSI_RESET}\n```\n"
+
+    out = re.sub(
+        rf"{L_OPEN}(.*?){L_CLOSE}",
+        _replace_list,
+        out,
+        flags=re.DOTALL,
+    )
+
+    out = out.replace(B_OPEN, "**").replace(B_CLOSE, "**")
+    out = out.replace(I_OPEN, "*").replace(I_CLOSE, "*")
+    out = out.replace(H_OPEN, "**").replace(H_CLOSE, "**")
+    out = out.replace(L_OPEN, "").replace(L_CLOSE, "")
+
+    # Limpiar posibles negritas/cursivas vacías o rotas
+    out = re.sub(r"\*\*\s*\*\*", "", out)
+    out = re.sub(r"\*\s*\*", "", out)
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
-
-    last_open = out.rfind("\u001b[")
-    last_reset = out.rfind(ANSI_RESET)
-    if last_open != -1 and (last_reset == -1 or last_open > last_reset):
-        out += ANSI_RESET
-
     return out
 
 
@@ -649,7 +686,7 @@ def send_to_discord(title, url, translated_content, image_urls):
         part_suffix = "" if total == 1 else f" (Parte {index + 1}/{total})"
         embed_title = clean_title(f"{safe_title[:256 - len(part_suffix)]}{part_suffix}")
 
-        formatted_desc = apply_ansi_colors(blk["text"] or "Sin contenido.")
+        formatted_desc = apply_formatting_and_colors(blk["text"] or "Sin contenido.")
 
         embed = {
             "title": embed_title,
