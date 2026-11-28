@@ -130,6 +130,7 @@ def extract_and_clean_steam_content(raw_text):
             image_urls.append(norm)
             log.info(f"Imagen detectada: {norm}")
 
+    # 1. Extraer URL desde atributo src="..." o src='...' dentro de [img ...] o <img ...>
     for m in re.finditer(
         r"\[?img\b[^\]]*\bsrc\s*=\s*[\"']([^\"']+)[\"'][^\]]*\]?",
         text,
@@ -137,6 +138,7 @@ def extract_and_clean_steam_content(raw_text):
     ):
         add_image(m.group(1))
 
+    # 2. Extraer URL contenida dentro de [img]...[/img] cuando no viene en atributo src
     def replace_img_block(match):
         open_tag = match.group(1)
         inner = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -146,7 +148,7 @@ def extract_and_clean_steam_content(raw_text):
             add_image(src_match.group(1))
         if inner:
             add_image(inner)
-        return "\n"
+        return "\n\n"
 
     text = re.sub(
         r"(\[img[^\]]*\])(.*?)\[/img\]",
@@ -155,14 +157,17 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.DOTALL | re.IGNORECASE,
     )
 
+    # 3. Etiquetas HTML <img ... src="...">
     for m in re.finditer(r"<img\b[^>]*\bsrc=[\"']?([^\"'\s>]+)[\"']?[^>]*>", text, flags=re.IGNORECASE):
         add_image(m.group(1))
-    text = re.sub(r"<img\b[^>]*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<img\b[^>]*>", "\n\n", text, flags=re.IGNORECASE)
 
+    # 4. Tokens {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
     for m in re.finditer(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", text, flags=re.IGNORECASE):
         add_image(m.group(0))
-    text = re.sub(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+", "\n\n", text, flags=re.IGNORECASE)
 
+    # 5. URLs directas de imagen
     for m in re.finditer(
         r"(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)",
         text,
@@ -170,9 +175,13 @@ def extract_and_clean_steam_content(raw_text):
     ):
         add_image(m.group(1))
 
-    text = re.sub(r"\[/?img\b[^\]]*\]", "\n", text, flags=re.IGNORECASE)
+    # 6. Limpiar cualquier etiqueta [img ...] suelta
+    text = re.sub(r"\[/?img\b[^\]]*\]", "\n\n", text, flags=re.IGNORECASE)
+
+    # 7. Limpiar otras variables internas de Steam si quedaran
     text = re.sub(r"\{STEAM_CLAN_[A-Z0-9_]+\}/[^\s\n]+", "", text)
 
+    # 8. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
     def replace_url_tag(match):
         url = match.group(1).strip().strip('"').strip("'")
         label = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -183,46 +192,58 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"\[url=([^\]]+)\](.*?)\[/url\]", replace_url_tag, text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    text = re.sub(r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]", r"\n**\1**\n", text, flags=re.DOTALL | re.IGNORECASE)
+    # 9. Encabezados, negritas y cursivas
+    text = re.sub(r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]", r"\n\n**\1**\n\n", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[b\](.*?)\[/b\]", r"**\1**", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[i\](.*?)\[/i\]", r"*\1*", text, flags=re.DOTALL | re.IGNORECASE)
 
-    text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n", text, flags=re.IGNORECASE)
+    # 10. Párrafos [p] y viñetas de lista [*] / [/*]
+    text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n\n", text, flags=re.IGNORECASE)
     text = re.sub(r"\[\*\]", "\n• ", text, flags=re.IGNORECASE)
     text = re.sub(r"\[/\*\]", "\n", text, flags=re.IGNORECASE)
 
+    # 11. Eliminar otras etiquetas BBCode y HTML residual
     text = re.sub(
         r"\[/?(?:u|s|code|quote|list|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
-        "\n",
+        "\n\n",
         text,
         flags=re.IGNORECASE,
     )
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n\n", text, flags=re.IGNORECASE)
 
-    cleaned_lines = []
-    for raw_line in text.splitlines():
-        line = re.sub(r"[ \t]+", " ", raw_line).strip()
-        if not line:
-            continue
-        if (
-            len(line) <= 65
-            and line.isupper()
-            and any(c.isalpha() for c in line)
-            and not line.startswith("http")
-            and not line.startswith("**")
-        ):
-            line = f"\n**{line}**"
-        cleaned_lines.append(line)
+    # 12. Limpiar líneas y resaltar títulos en MAYÚSCULAS conservando separación de párrafos
+    cleaned_blocks = []
+    for raw_block in re.split(r"\n{2,}", text):
+        lines = []
+        for raw_line in raw_block.splitlines():
+            line = re.sub(r"[ \t]+", " ", raw_line).strip()
+            if not line:
+                continue
+            if (
+                len(line) <= 65
+                and line.isupper()
+                and any(c.isalpha() for c in line)
+                and not line.startswith("http")
+                and not line.startswith("**")
+            ):
+                line = f"**{line}**"
+            lines.append(line)
+        if lines:
+            cleaned_blocks.append("\n".join(lines))
 
-    final_text = "\n".join(cleaned_lines)
+    final_text = "\n\n".join(cleaned_blocks)
     final_text = re.sub(r"\n{3,}", "\n\n", final_text).strip()
 
     log.info(f"Total de imágenes extraídas del contenido: {len(image_urls)}")
     return (final_text or "Sin contenido de texto en el anuncio."), image_urls
 
 
-def split_text_at_sentence(text, max_length=1500):
+def split_text_at_sentence(text, max_length=3500):
+    """
+    Divide el texto en bloques sin superar max_length, cortando siempre
+    después de un punto ('.') o salto de línea para mantener frases completas.
+    """
     if len(text) <= max_length:
         return [text]
 
@@ -257,13 +278,16 @@ def split_text_at_sentence(text, max_length=1500):
     return chunks
 
 
-def translate_chunk_en_to_es(text):
+def translate_piece_to_es(text):
+    """
+    Traduce un fragmento de texto al español detectando el idioma original (sl=auto).
+    """
     if not text or not text.strip():
         return text
 
     params = {
         "client": "gtx",
-        "sl": "en",
+        "sl": "auto",
         "tl": "es",
         "dt": "t",
         "q": text,
@@ -282,18 +306,32 @@ def translate_chunk_en_to_es(text):
     return text
 
 
-def translate_text_en_to_es(full_text):
-    pieces = split_text_at_sentence(full_text, max_length=1400)
-    translated_pieces = []
-    for idx, piece in enumerate(pieces, start=1):
-        log.debug(f"Traduciendo fragmento {idx}/{len(pieces)} (EN -> ES)...")
-        tr = translate_chunk_en_to_es(piece)
+def translate_text_to_es(full_text):
+    """
+    Traduce el texto completo párrafo por párrafo para evitar que queden
+    frases sin traducir en anuncios largos o en otros idiomas.
+    """
+    paragraphs = [p.strip() for p in full_text.split("\n\n") if p.strip()]
+    translated_paragraphs = []
+
+    for idx, p in enumerate(paragraphs, start=1):
+        log.debug(f"Traduciendo párrafo {idx}/{len(paragraphs)} -> ES...")
+        if len(p) <= 1000:
+            tr = translate_piece_to_es(p)
+        else:
+            sub_chunks = split_text_at_sentence(p, max_length=950)
+            tr_parts = []
+            for sc in sub_chunks:
+                tr_parts.append(translate_piece_to_es(sc))
+                time.sleep(0.2)
+            tr = " ".join(tr_parts)
+
         tr = re.sub(r"\*\*\s+(.+?)\s+\*\*", r"**\1**", tr)
         tr = re.sub(r"•\s+", "• ", tr)
-        translated_pieces.append(tr)
-        time.sleep(0.35)
+        translated_paragraphs.append(tr)
+        time.sleep(0.25)
 
-    return "\n\n".join(translated_pieces).strip()
+    return "\n\n".join(translated_paragraphs).strip()
 
 
 def fetch_official_rust_news(count=10):
@@ -459,8 +497,8 @@ def main():
                 cleaned_body, image_urls = extract_and_clean_steam_content(raw_contents)
 
                 log.info(f"Traduciendo título y contenido al español (gid={gid})...")
-                translated_title = translate_chunk_en_to_es(raw_title)
-                translated_body = translate_text_en_to_es(cleaned_body)
+                translated_title = translate_piece_to_es(raw_title)
+                translated_body = translate_text_to_es(cleaned_body)
 
                 log.info(f"Nuevo anuncio detectado (gid={gid}): {translated_title}")
                 try:
