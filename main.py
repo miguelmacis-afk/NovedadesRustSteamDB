@@ -137,10 +137,17 @@ def normalize_image_url(raw_url):
     return u if u.lower().startswith(("http://", "https://")) else None
 
 
+def compact_bullet_lines(text):
+    """Une líneas donde la viñeta '•' está sola y el texto va en la siguiente línea."""
+    text = re.sub(r"(?m)^[ \t]*•[ \t]*\n+(?=\S)", "• ", text)
+    text = re.sub(r"(?m)^[ \t]*•[ \t]+", "• ", text)
+    return text
+
+
 def extract_and_clean_steam_content(raw_text):
     """
     Limpia BBCode/HTML de Steam e inserta marcadores posicionales para cada imagen
-    y marcadores de estilo para [b], [i], [lista] y encabezados.
+    y marcadores de estilo para [b], [i], [lista]/[list] y encabezados.
     """
     if not raw_text:
         return "Sin contenido disponible.", []
@@ -222,12 +229,14 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"\[url=([^\]]+)\](.*?)\[/url\]", replace_url_tag, text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    # 8. Listas [lista]...[/lista] y [list]...[/list]
+    # 8. Listas [lista]...[/lista] y [list]...[/list] (tolerando espacios y mayúsculas)
     def replace_list_block(match):
         inner = match.group(1)
-        inner = re.sub(r"\[\*\]", "\n• ", inner, flags=re.IGNORECASE)
-        inner = re.sub(r"\[/\*\]", "\n", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"\[\s*\*\s*\]", "\n• ", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"\[\s*/\s*\*\s*\]", "\n", inner, flags=re.IGNORECASE)
+        inner = re.sub(r"\[\s*/?\s*(?:lista|list)(?:\s+[^\]]*)?\s*\]", "", inner, flags=re.IGNORECASE)
         inner = re.sub(r"\[/?[^\]]+\]", "", inner)
+        inner = compact_bullet_lines(inner)
         lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in inner.splitlines()]
         lines = [ln for ln in lines if ln and ln != "•"]
         if not lines:
@@ -236,12 +245,12 @@ def extract_and_clean_steam_content(raw_text):
         return f"\n\n{L_OPEN}\n{formatted_items}\n{L_CLOSE}\n\n"
 
     text = re.sub(
-        r"\[(?:lista|list)(?:[^\]]*)\](.*?)\[/(?:lista|list)\]",
+        r"\[\s*(?:lista|list)(?:\s+[^\]]*)?\s*\](.*?)\[\s*/\s*(?:lista|list)\s*\]",
         replace_list_block,
         text,
         flags=re.DOTALL | re.IGNORECASE,
     )
-    text = re.sub(r"\[/?(?:lista|list)(?:[^\]]*)\]", "\n\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*/?\s*(?:lista|list)(?:\s+[^\]]*)?\s*\]", "\n\n", text, flags=re.IGNORECASE)
 
     # 9. Encabezados, [b] y [i]
     text = re.sub(
@@ -250,29 +259,30 @@ def extract_and_clean_steam_content(raw_text):
         text,
         flags=re.DOTALL | re.IGNORECASE,
     )
-    text = re.sub(r"\[b\](.*?)\[/b\]", lambda m: f"{B_OPEN}{m.group(1).strip()}{B_CLOSE}", text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r"\[i\](.*?)\[/i\]", lambda m: f"{I_OPEN}{m.group(1).strip()}{I_CLOSE}", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"\[\s*b\s*\](.*?)\[\s*/\s*b\s*\]", lambda m: f"{B_OPEN}{m.group(1).strip()}{B_CLOSE}", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"\[\s*i\s*\](.*?)\[\s*/\s*i\s*\]", lambda m: f"{I_OPEN}{m.group(1).strip()}{I_CLOSE}", text, flags=re.DOTALL | re.IGNORECASE)
 
-    # Por si hubiera [b], [/b], [i], [/i] sueltos
-    text = re.sub(r"\[b[^\]]*\]", B_OPEN, text, flags=re.IGNORECASE)
-    text = re.sub(r"\[/b\]", B_CLOSE, text, flags=re.IGNORECASE)
-    text = re.sub(r"\[i[^\]]*\]", I_OPEN, text, flags=re.IGNORECASE)
-    text = re.sub(r"\[/i\]", I_CLOSE, text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*b\b[^\]]*\]", B_OPEN, text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*/\s*b\s*\]", B_CLOSE, text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*i\b[^\]]*\]", I_OPEN, text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*/\s*i\s*\]", I_CLOSE, text, flags=re.IGNORECASE)
 
     # 10. Párrafos [p] y viñetas [*] / [/*]
     text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"\[\*\]", "\n• ", text, flags=re.IGNORECASE)
-    text = re.sub(r"\[/\*\]", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*\*\s*\]", "\n• ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[\s*/\s*\*\s*\]", "\n", text, flags=re.IGNORECASE)
 
     # 11. Eliminar otras etiquetas BBCode y HTML residual
     text = re.sub(
-        r"\[/?(?:u|s|code|quote|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
+        r"\[/?(?:u|s|code|quote|list|lista|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
         "\n\n",
         text,
         flags=re.IGNORECASE,
     )
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n\n", text, flags=re.IGNORECASE)
+
+    text = compact_bullet_lines(text)
 
     # 12. Limpiar líneas conservando tokens de imagen y marcadores
     cleaned_blocks = []
@@ -372,7 +382,10 @@ def translate_piece_to_es(text):
 
 
 def normalize_markers(text):
-    """Corrige espacios accidentales que Google Translate pueda añadir alrededor de marcadores."""
+    """Elimina etiquetas [lista]/[/lista] residuales y corrige marcadores tras traducir."""
+    out = re.sub(r"\[\s*/?\s*(?:lista|list)(?:\s+[^\]]*)?\s*\]", "", text, flags=re.IGNORECASE)
+    out = compact_bullet_lines(out)
+
     replacements = [
         (r"\s*" + B_OPEN + r"\s*", B_OPEN),
         (r"\s*" + B_CLOSE + r"\s*", B_CLOSE),
@@ -386,7 +399,6 @@ def normalize_markers(text):
         (r"\*\*\*", ""),
         (r"```", ""),
     ]
-    out = text
     for pattern, repl in replacements:
         out = re.sub(pattern, repl, out)
     return out
@@ -424,14 +436,15 @@ def apply_ansi_colors(text):
     Convierte los marcadores internos de [b], [i], [lista] y encabezados
     en secuencias ANSI reales, cerrando siempre con ANSI_RESET.
     """
-    out = text.replace("```", "")
+    out = re.sub(r"\[\s*/?\s*(?:lista\vert{}list)(?:\s+[^\]]*)?\s*\]", "", text, flags=re.IGNORECASE)
+    out = out.replace("```", "")
     out = out.replace(B_OPEN, ANSI_BOLD_COLOR).replace(B_CLOSE, ANSI_RESET)
     out = out.replace(I_OPEN, ANSI_ITALIC_COLOR).replace(I_CLOSE, ANSI_RESET)
     out = out.replace(L_OPEN, ANSI_LIST_COLOR).replace(L_CLOSE, ANSI_RESET)
     out = out.replace(H_OPEN, ANSI_HEAD_COLOR).replace(H_CLOSE, ANSI_RESET)
+    out = compact_bullet_lines(out)
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
 
-    # Si queda algún código ANSI abierto sin reset al final, lo cerramos
     last_open = out.rfind("\u001b[")
     last_reset = out.rfind(ANSI_RESET)
     if last_open != -1 and (last_reset == -1 or last_open > last_reset):
@@ -460,13 +473,6 @@ def build_inline_segments_with_images(translated_text, image_urls):
 
 
 def build_message_blocks(translated_text, image_urls, max_desc_len=3400):
-    """
-    Construye bloques de mensaje en orden:
-    Cada bloque tiene {"text": str, "image": str | None}.
-    - Si el bloque actual ya tiene imagen y aparece otra imagen, cierra el bloque
-      actual (procurando cortar tras un punto '.') y abre uno nuevo con la nueva imagen.
-    - Si el texto supera max_desc_len, corta tras un punto '.' cuando sea posible.
-    """
     segments = build_inline_segments_with_images(translated_text, image_urls)
     blocks = []
     current_text = ""
