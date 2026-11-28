@@ -5,6 +5,7 @@ import html
 import json
 import time
 import logging
+from urllib.parse import quote
 import requests
 
 STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
@@ -56,6 +57,29 @@ def save_seen_ids(seen_list):
     log.debug(f"Guardados {len(seen_list)} identificadores en {SEEN_FILE}")
 
 
+def normalize_image_url(raw_url):
+    if not raw_url:
+        return None
+    u = html.unescape(raw_url).strip().strip('"').strip("'")
+    u = re.sub(r"\{STEAM_CLAN_IMAGE\}", STEAM_CLAN_IMAGE_CDN, u, flags=re.IGNORECASE)
+    u = re.sub(r"\{STEAM_CLAN_SHARED\}", "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/252490", u, flags=re.IGNORECASE)
+
+    if u.startswith("//"):
+        u = "https:" + u
+    elif not u.lower().startswith("http"):
+        u = u.lstrip("/")
+        if u.lower().startswith("images/"):
+            u = f"https://clan.fastly.steamstatic.com/{u}"
+        else:
+            u = f"{STEAM_CLAN_IMAGE_CDN}/{u}"
+
+    # Reemplazar espacios sueltos por %20 sin romper :// o /
+    u = u.replace(" ", "%20")
+    if not u.lower().startswith(("http://", "https://")):
+        return None
+    return u
+
+
 def extract_and_clean_steam_content(raw_text):
     """
     Limpia el formato BBCode/HTML de Steam y extrae las URLs de imágenes
@@ -65,37 +89,52 @@ def extract_and_clean_steam_content(raw_text):
         return "Sin contenido disponible.", []
 
     text = html.unescape(raw_text)
-    # Normaliza espacios duros (\xa0) y saltos de línea
     text = text.replace("\xa0", " ").replace("\r\n", "\n").replace("\r", "\n")
 
     image_urls = []
 
-    def add_image(url):
-        clean_url = url.strip()
-        if clean_url.startswith("http") and clean_url not in image_urls:
-            image_urls.append(clean_url)
+    def add_image(raw_u):
+        norm = normalize_image_url(raw_u)
+        if norm and norm not in image_urls:
+            image_urls.append(norm)
+            log.debug(f"Imagen detectada: {norm}")
 
     # 1. Extraer y eliminar imágenes en formato [img]...[/img]
     def replace_img_tag(match):
-        inner = match.group(1).strip()
-        inner = inner.replace("{STEAM_CLAN_IMAGE}", STEAM_CLAN_IMAGE_CDN)
-        add_image(inner)
+        inner = re.sub(r"\[/?[^\]]+\]", "", match.group(1)).strip()
+        if inner:
+            add_image(inner)
         return "\n"
 
     text = re.sub(r"\[img[^\]]*\](.*?)\[/img\]", replace_img_tag, text, flags=re.DOTALL | re.IGNORECASE)
 
-    # 2. Extraer y eliminar rutas sueltas {STEAM_CLAN_IMAGE}/...
-    def replace_clan_image(match):
-        full_url = f"{STEAM_CLAN_IMAGE_CDN}/{match.group(1).strip()}"
-        add_image(full_url)
+    # 2. Extraer y eliminar rutas {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
+    def replace_clan_token(match):
+        token = match.group(0)
+        # Quitar puntuación final accidental
+        cleaned_token = token.rstrip(".,);]")
+        add_image(cleaned_token)
         return "\n"
 
-    text = re.sub(r"\{STEAM_CLAN_IMAGE\}/([^\s\]\"'<>\n]+)", replace_clan_image, text)
+    text = re.sub(
+        r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<\n]+",
+        replace_clan_token,
+        text,
+        flags=re.IGNORECASE,
+    )
 
-    # 3. Limpiar otras variables internas de Steam si quedaran
+    # 3. Extraer URLs directas de imagen sueltas si aparecen en el texto
+    for m in re.finditer(
+        r"(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        add_image(m.group(1))
+
+    # 4. Limpiar otras variables internas de Steam si quedaran
     text = re.sub(r"\{STEAM_CLAN_[A-Z0-9_]+\}/[^\s\n]+", "", text)
 
-    # 4. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
+    # 5. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
     def replace_url_tag(match):
         url = match.group(1).strip().strip('"').strip("'")
         label = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -108,18 +147,16 @@ def extract_and_clean_steam_content(raw_text):
     # Limpiar paréntesis con comillas alrededor de URLs como ("https://...")
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    # 5. Convertir encabezados [h1], [h2], [h3] y negritas [b] a Markdown
+    # 6. Encabezados, negritas y cursivas
     text = re.sub(r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]", r"\n**\1**\n", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[b\](.*?)\[/b\]", r"**\1**", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"\[i\](.*?)\[/i\]", r"*\1*", text, flags=re.DOTALL | re.IGNORECASE)
 
-    # 6. Convertir etiquetas de párrafo [p], [p align="..."], [/p] en saltos de línea
+    # 7. Párrafos [p] y listas [*]
     text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n", text, flags=re.IGNORECASE)
-
-    # 7. Formatear elementos de lista [*]
     text = re.sub(r"\[\*\]", "• ", text, flags=re.IGNORECASE)
 
-    # 8. Eliminar cualquier otra etiqueta BBCode restante ([list], [quote], [code], [u], [s], [hr], etc.)
+    # 8. Eliminar otras etiquetas BBCode
     text = re.sub(
         r"\[/?(?:u|s|code|quote|list|spoiler|strike|noparse|hr|table|tr|td|th|previewyoutube)(?:[^\]]*)\]",
         "\n",
@@ -127,13 +164,12 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.IGNORECASE,
     )
 
-    # 9. Limpiar líneas, detectar títulos en MAYÚSCULAS y evitar líneas vacías múltiples
+    # 9. Limpiar líneas y resaltar títulos en MAYÚSCULAS
     cleaned_lines = []
     for raw_line in text.splitlines():
         line = re.sub(r"[ \t]+", " ", raw_line).strip()
         if not line:
             continue
-        # Si la línea es un encabezado corto en MAYÚSCULAS (ej. "BLUEPRINT REWORK"), ponerlo en negrita
         if (
             len(line) <= 65
             and line.isupper()
@@ -147,14 +183,11 @@ def extract_and_clean_steam_content(raw_text):
     final_text = "\n".join(cleaned_lines)
     final_text = re.sub(r"\n{3,}", "\n\n", final_text).strip()
 
+    log.info(f"Total de imágenes extraídas del contenido: {len(image_urls)}")
     return (final_text or "Sin contenido de texto en el anuncio."), image_urls
 
 
 def split_text_at_sentence(text, max_length=3800):
-    """
-    Divide el texto en bloques sin superar max_length, cortando siempre
-    después de un punto ('.') o salto de línea para mantener frases completas.
-    """
     if len(text) <= max_length:
         return [text]
 
@@ -163,23 +196,18 @@ def split_text_at_sentence(text, max_length=3800):
 
     while len(remaining) > max_length:
         window = remaining[:max_length]
-
-        # 1. Buscar el último punto seguido de espacio, salto de línea o cierre de paréntesis/comillas
         sentence_breaks = [
             m.end() for m in re.finditer(r'\.(?:["\'\)\]]*)(?=\s|$)', window)
         ]
-        # Evitar cortar en la primera línea si hay más texto disponible
         valid_breaks = [pos for pos in sentence_breaks if pos > int(max_length * 0.25)]
 
         if valid_breaks:
             cut_pos = valid_breaks[-1]
         else:
-            # 2. Si no hay punto adecuado, buscar el último salto de línea
             nl_pos = window.rfind("\n")
             if nl_pos > int(max_length * 0.25):
                 cut_pos = nl_pos + 1
             else:
-                # 3. Último recurso: cortar en el último espacio
                 sp_pos = window.rfind(" ")
                 cut_pos = sp_pos if sp_pos > 0 else max_length
 
@@ -211,18 +239,32 @@ def fetch_official_rust_news(count=10):
     items = payload.get("appnews", {}).get("newsitems", [])
     log.info(f"Anuncios oficiales recibidos: {len(items)}")
 
-    # Ordena cronológicamente de más antiguo a más reciente
     items.sort(key=lambda x: x.get("date", 0))
     return items
 
 
-def post_discord_payload(payload):
+def post_discord_payload(payload, allow_image_fallback=False):
     res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
     if res.status_code == 429:
         retry_after = float(res.json().get("retry_after", 2.0))
         log.warning(f"Rate limit de Discord; esperando {retry_after}s...")
         time.sleep(retry_after + 0.5)
         res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
+
+    if res.status_code >= 400 and allow_image_fallback:
+        log.warning(
+            f"Discord rechazó el payload con imagen (HTTP {res.status_code}): {res.text[:300]}"
+        )
+        # Reintenta sin el campo 'image' pero incluyendo el enlace de imagen en la descripción
+        fallback_payload = json.loads(json.dumps(payload))
+        for emb in fallback_payload.get("embeds", []):
+            img_info = emb.pop("image", None)
+            if img_info and img_info.get("url"):
+                img_url = img_info["url"]
+                desc = emb.get("description", "")
+                emb["description"] = f"{desc}\n[Ver imagen]({img_url})".strip()
+        res = requests.post(DISCORD_WEBHOOK_URL, json=fallback_payload, timeout=20)
+
     res.raise_for_status()
     time.sleep(1.5)
 
@@ -236,7 +278,6 @@ def send_to_discord(title, url, content, image_urls):
         f"Enviando '{title}' a Discord: {len(chunks)} bloque(s) de texto y {len(image_urls)} imagen(es)"
     )
 
-    # Enviar bloques de texto
     for index, chunk in enumerate(chunks):
         embed_title = title if index == 0 else f"{title} (Parte {index + 1}/{len(chunks)})"
         embed = {
@@ -246,37 +287,31 @@ def send_to_discord(title, url, content, image_urls):
             "color": 13451560,
             "footer": {"text": "Fuente: Steam Official Announcements (App 252490)"},
         }
-        # Adjunta la primera imagen como portada del primer bloque
-        if index == 0 and image_urls:
+        has_img = index == 0 and bool(image_urls)
+        if has_img:
             embed["image"] = {"url": image_urls[0]}
 
         payload = {
             "username": "Rust Patch Tracker",
             "embeds": [embed],
         }
-        post_discord_payload(payload)
+        post_discord_payload(payload, allow_image_fallback=has_img)
 
-    # Si hay más imágenes además de la portada, enviarlas en embeds agrupados (máx. 4 por mensaje)
+    # Enviar imágenes restantes en mensajes propios para que Discord las renderice todas con claridad
     extra_images = image_urls[1:] if len(image_urls) > 1 else []
-    if extra_images:
-        batch_size = 4
-        for i in range(0, len(extra_images), batch_size):
-            batch = extra_images[i:i + batch_size]
-            embeds = []
-            for img_idx, img_url in enumerate(batch, start=i + 2):
-                embeds.append(
-                    {
-                        "title": f"{title} — Imagen {img_idx}/{len(image_urls)}"[:256],
-                        "url": url,
-                        "color": 13451560,
-                        "image": {"url": img_url},
-                    }
-                )
-            payload = {
-                "username": "Rust Patch Tracker",
-                "embeds": embeds,
-            }
-            post_discord_payload(payload)
+    for offset, img_url in enumerate(extra_images, start=2):
+        img_embed = {
+            "title": f"{title} — Imagen {offset}/{len(image_urls)}"[:256],
+            "url": url,
+            "color": 13451560,
+            "image": {"url": img_url},
+        }
+        img_payload = {
+            "username": "Rust Patch Tracker",
+            "embeds": [img_embed],
+        }
+        log.debug(f"Enviando imagen {offset}/{len(image_urls)}: {img_url}")
+        post_discord_payload(img_payload, allow_image_fallback=True)
 
 
 def main():
