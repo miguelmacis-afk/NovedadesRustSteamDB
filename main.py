@@ -7,9 +7,9 @@ import time
 import logging
 import requests
 
-STEAM_NEWS_URL = "[https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/](https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/)"
-STEAM_CLAN_IMAGE_CDN = "[https://clan.fastly.steamstatic.com/images](https://clan.fastly.steamstatic.com/images)"
-GOOGLE_TRANSLATE_URL = "[https://translate.googleapis.com/translate_a/single](https://translate.googleapis.com/translate_a/single)"
+STEAM_NEWS_URL = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
+STEAM_CLAN_IMAGE_CDN = "https://clan.fastly.steamstatic.com/images"
+GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 APP_ID = 252490
 SEEN_FILE = "seen_patches.json"
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL")
@@ -46,6 +46,16 @@ def setup_logger():
 log = setup_logger()
 
 
+def clean_request_url(raw_url):
+    if not isinstance(raw_url, str):
+        return ""
+    u = raw_url.strip()
+    md_match = re.fullmatch(r"\[[^\]]*\]\((https?://[^)\s]+)\)", u)
+    if md_match:
+        u = md_match.group(1)
+    return u.strip("<>\"' ")
+
+
 def load_seen_ids():
     if os.path.exists(SEEN_FILE):
         with open(SEEN_FILE, "r", encoding="utf-8") as f:
@@ -64,7 +74,7 @@ def save_seen_ids(seen_list):
 
 def sanitize_url(url):
     if isinstance(url, str):
-        u = url.strip()
+        u = clean_request_url(url)
         if u.startswith(("http://", "https://")) and " " not in u:
             return u
     return None
@@ -93,7 +103,7 @@ def normalize_image_url(raw_url):
     )
     u = re.sub(
         r"\{STEAM_CLAN_SHARED\}",
-        f"[https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/](https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/){APP_ID}",
+        f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{APP_ID}",
         u,
         flags=re.IGNORECASE,
     )
@@ -106,7 +116,7 @@ def normalize_image_url(raw_url):
     elif not u.lower().startswith(("http://", "https://")):
         u = u.lstrip("/")
         if u.lower().startswith("images/"):
-            u = f"[https://clan.fastly.steamstatic.com/](https://clan.fastly.steamstatic.com/){u}"
+            u = f"https://clan.fastly.steamstatic.com/{u}"
         elif "/" in u:
             u = f"{STEAM_CLAN_IMAGE_CDN}/{u}"
         else:
@@ -142,7 +152,6 @@ def extract_and_clean_steam_content(raw_text):
             log.info(f"Imagen #{idx + 1} detectada: {norm}")
         return url_to_token[norm]
 
-    # 1. Bloques [img ...]...[/img]
     def replace_img_block(match):
         open_tag = match.group(1)
         inner = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -157,7 +166,6 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.DOTALL | re.IGNORECASE,
     )
 
-    # 2. Etiquetas sueltas [img src="..."] o [img]...
     def replace_open_img(match):
         src_match = re.search(r"\bsrc\s*=\s*[\"']([^\"']+)[\"']", match.group(0), flags=re.IGNORECASE)
         return get_or_create_token(src_match.group(1)) if src_match else "\n\n"
@@ -165,14 +173,12 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"\[img\b[^\]]*\]", replace_open_img, text, flags=re.IGNORECASE)
     text = re.sub(r"\[/img\]", "\n\n", text, flags=re.IGNORECASE)
 
-    # 3. Etiquetas HTML <img ... src="...">
     def replace_html_img(match):
         src_match = re.search(r"\bsrc=[\"']?([^\"'\s>]+)[\"']?", match.group(0), flags=re.IGNORECASE)
         return get_or_create_token(src_match.group(1)) if src_match else "\n\n"
 
     text = re.sub(r"<img\b[^>]*>", replace_html_img, text, flags=re.IGNORECASE)
 
-    # 4. Tokens {STEAM_CLAN_IMAGE}/... o {STEAM_CLAN_SHARED}/...
     text = re.sub(
         r"\{STEAM_CLAN_(?:IMAGE|SHARED)\}/[^\s\]\"'<>]+",
         lambda m: get_or_create_token(m.group(0)),
@@ -180,7 +186,6 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.IGNORECASE,
     )
 
-    # 5. URLs directas de imagen sueltas
     text = re.sub(
         r"(?<!\S)(https?://[^\s\]\"'<>()]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s\]\"'<>()]*)?)(?!\S)",
         lambda m: get_or_create_token(m.group(1)),
@@ -188,10 +193,8 @@ def extract_and_clean_steam_content(raw_text):
         flags=re.IGNORECASE,
     )
 
-    # 6. Limpiar otras variables internas de Steam
     text = re.sub(r"\{STEAM_CLAN_[A-Z0-9_]+\}/[^\s\n]+", "", text)
 
-    # 7. Convertir enlaces [url=...]texto[/url] a Markdown [texto](url)
     def replace_url_tag(match):
         url = match.group(1).strip().strip('"').strip("'")
         label = re.sub(r"\[/?[^\]]+\]", "", match.group(2)).strip()
@@ -202,17 +205,14 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"\[url=([^\]]+)\](.*?)\[/url\]", replace_url_tag, text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'\(\s*["\'](https?://[^"\'\s)]+)["\']\s*\)', r"(\1)", text)
 
-    # 8. Encabezados, negritas y cursivas -> usamos ***texto*** para que luego pueda renderizarse con ANSI si se desea
     text = re.sub(r"\[h[1-3][^\]]*\](.*?)\[/h[1-3]\]", r"\n\n***\1***\n\n", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"[b](.*?)\[/b\]", r"**\1**", text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r"[i](.*?)\[/i\]", r"*\1*", text, flags=re.DOTALL | re.IGNORECASE)
 
-    # 9. Párrafos [p] y viñetas de lista [*] / [/*]
     text = re.sub(r"\[/?p(?:\s+[^\]]*)?\]", "\n\n", text, flags=re.IGNORECASE)
     text = re.sub(r"\[\*\]", "\n• ", text, flags=re.IGNORECASE)
     text = re.sub(r"\[/\*\]", "\n", text, flags=re.IGNORECASE)
 
-    # 10. Eliminar otras etiquetas BBCode y HTML residual
     text = re.sub(
         r"\[/?(?:u\vert{}s\vert{}code\vert{}quote\vert{}list\vert{}spoiler\vert{}strike\vert{}noparse\vert{}hr\vert{}table\vert{}tr\vert{}td\vert{}th\vert{}previewyoutube)(?:[^\]]*)\]",
         "\n\n",
@@ -222,7 +222,6 @@ def extract_and_clean_steam_content(raw_text):
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"</?(?:p|div|span|strong|em|b|i|ul|ol|li|h[1-6])[^>]*>", "\n\n", text, flags=re.IGNORECASE)
 
-    # 11. Limpiar líneas conservando tokens de imagen intactos
     cleaned_blocks = []
     for raw_block in re.split(r"\n{2,}", text):
         token_match = re.fullmatch(r"\s*(STEAMIMGTOKEN\d+ENDTOKEN)\s*", raw_block.strip())
@@ -256,10 +255,6 @@ def extract_and_clean_steam_content(raw_text):
 
 
 def split_text_at_sentence(text, max_length=3500):
-    """
-    Divide el texto en bloques sin superar max_length, cortando preferiblemente
-    tras un punto ('.') o salto de línea para mantener frases completas.
-    """
     if len(text) <= max_length:
         return [text]
 
@@ -298,6 +293,7 @@ def translate_piece_to_es(text):
     if not text or not text.strip():
         return text
 
+    target_url = clean_request_url(GOOGLE_TRANSLATE_URL)
     params = {
         "client": "gtx",
         "sl": "auto",
@@ -306,7 +302,7 @@ def translate_piece_to_es(text):
         "q": text,
     }
     try:
-        res = requests.get(GOOGLE_TRANSLATE_URL, params=params, timeout=15)
+        res = requests.get(target_url, params=params, timeout=15)
         res.raise_for_status()
         data = res.json()
         if isinstance(data, list) and data and isinstance(data[0], list):
@@ -320,9 +316,6 @@ def translate_piece_to_es(text):
 
 
 def translate_text_to_es(full_text):
-    """
-    Traduce el texto párrafo por párrafo preservando los tokens de imagen intactos.
-    """
     paragraphs = [p.strip() for p in full_text.split("\n\n") if p.strip()]
     translated_paragraphs = []
 
@@ -352,11 +345,6 @@ def translate_text_to_es(full_text):
 
 
 def apply_ansi_to_triple_stars(text, ansi_code="36"):
-    """
-    Convierte segmentos con ***texto*** en un bloque ANSI coloreado (por defecto cian: 36).
-    Códigos ANSI habituales en Discord:
-    31=rojo, 32=verde, 33=amarillo, 34=azul, 35=magenta, 36=cian, 37=blanco
-    """
     def _repl(match):
         inner = match.group(1).strip()
         if not inner:
@@ -369,12 +357,6 @@ def apply_ansi_to_triple_stars(text, ansi_code="36"):
 
 
 def build_inline_segments_with_images(translated_text, image_urls):
-    """
-    Devuelve una lista ordenada de elementos:
-    - ("text", str)
-    - ("image", url_str)
-    respetando la posición exacta donde aparecía cada imagen.
-    """
     segments = []
     pos = 0
     for m in IMG_TOKEN_REGEX.finditer(translated_text):
@@ -394,13 +376,6 @@ def build_inline_segments_with_images(translated_text, image_urls):
 
 
 def build_message_blocks(translated_text, image_urls, max_desc_len=3400):
-    """
-    Construye bloques de mensaje en orden:
-    Cada bloque tiene {"text": str, "image": str | None}.
-    - Si el bloque actual ya tiene imagen y aparece otra imagen, cierra el bloque
-      actual (procurando cortar tras un punto '.') y abre uno nuevo con la nueva imagen.
-    - Si el texto supera max_desc_len, corta tras un punto '.' cuando sea posible.
-    """
     segments = build_inline_segments_with_images(translated_text, image_urls)
     blocks = []
     current_text = ""
@@ -442,16 +417,13 @@ def build_message_blocks(translated_text, image_urls, max_desc_len=3400):
                     current_text = f"{current_text}{sep}{part}" if current_text else part
                 remaining = remaining[cut:].strip()
 
-            # El bloque actual alcanzó el límite: si tiene imagen o texto, lo enviamos y abrimos otro
             flush_block()
 
     for kind, value in segments:
         if kind == "text":
             append_text_respecting_limit(value)
         elif kind == "image":
-            # Si ya hay una imagen asignada en este bloque, enviamos el bloque actual primero
             if current_image is not None:
-                # Si el texto actual termina sin punto, intentamos cortar tras el último punto '.'
                 last_dot = max(
                     current_text.rfind("."),
                     current_text.rfind("!"),
@@ -476,6 +448,7 @@ def build_message_blocks(translated_text, image_urls, max_desc_len=3400):
 
 
 def fetch_official_rust_news(count=10):
+    target_url = clean_request_url(STEAM_NEWS_URL)
     params = {
         "appid": APP_ID,
         "count": count,
@@ -483,7 +456,7 @@ def fetch_official_rust_news(count=10):
         "format": "json",
     }
     log.info(f"Consultando Steam News API para appid={APP_ID} (count={count})...")
-    response = requests.get(STEAM_NEWS_URL, params=params, timeout=30)
+    response = requests.get(target_url, params=params, timeout=30)
     log.debug(f"Respuesta HTTP {response.status_code} desde {response.url}")
     response.raise_for_status()
 
@@ -496,12 +469,13 @@ def fetch_official_rust_news(count=10):
 
 
 def _send_raw_discord(payload):
-    res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
+    webhook_url = clean_request_url(DISCORD_WEBHOOK_URL)
+    res = requests.post(webhook_url, json=payload, timeout=20)
     if res.status_code == 429:
         retry_after = float(res.json().get("retry_after", 2.0))
         log.warning(f"Rate limit de Discord; esperando {retry_after}s...")
         time.sleep(retry_after + 0.5)
-        res = requests.post(DISCORD_WEBHOOK_URL, json=payload, timeout=20)
+        res = requests.post(webhook_url, json=payload, timeout=20)
     return res
 
 
@@ -562,7 +536,7 @@ def post_discord_payload(payload, allow_image_fallback=False):
 
 
 def send_to_discord(title, url, translated_content, image_urls):
-    if not DISCORD_WEBHOOK_URL:
+    if not clean_request_url(DISCORD_WEBHOOK_URL):
         raise ValueError("La variable de entorno DISCORD_WEBHOOK_URL no está configurada.")
 
     safe_url = sanitize_url(url)
@@ -616,7 +590,7 @@ def main():
 
             if gid not in seen_ids:
                 raw_title = item.get("title") or "Anuncio oficial de Rust"
-                url = item.get("url") or f"https://store.steampowered.com/news/app/{APP_ID}"
+                url = item.get("url") or f"[https://store.steampowered.com/news/app/](https://store.steampowered.com/news/app/){APP_ID}"
                 raw_contents = item.get("contents", "")
 
                 cleaned_body, image_urls = extract_and_clean_steam_content(raw_contents)
