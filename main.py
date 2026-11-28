@@ -105,14 +105,13 @@ def main():
     try:
         with Stealth().use_sync(sync_playwright()) as p:
             browser = p.chromium.launch(
-                headless=False,
+                headless=True,
                 args=["--disable-blink-features=AutomationControlled"]
             )
             context = browser.new_context(
                 viewport={"width": 1366, "height": 768},
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             )
-            context = browser.new_context(viewport={"width": 1366, "height": 768})
             page = context.new_page()
 
             patches = get_official_patches(page)
